@@ -40,7 +40,7 @@ class DetectionManager {
                 if (source === 'display') {
                     this.startStreamDetection();
                 } else {
-                    this.submitDetection();
+                this.submitDetection();
                 }
             });
         }
@@ -576,7 +576,7 @@ class DetectionManager {
                     <p class="text-muted small">长视频可能需要数分钟。进度日志：docker logs myolotrain_web -f</p>
                 </div>`;
         } else {
-            resultContentContainer.innerHTML = '<div class="text-center my-5"><div class="spinner-border text-primary" role="status"></div><p class="mt-3">正在处理，请稍候...</p></div>';
+        resultContentContainer.innerHTML = '<div class="text-center my-5"><div class="spinner-border text-primary" role="status"></div><p class="mt-3">正在处理，请稍候...</p></div>';
         }
 
         const formData = new FormData();
@@ -587,8 +587,8 @@ class DetectionManager {
 
         try {
             const response = await authenticatedFetch(`${API_URL}/detection/`, {
-                method: 'POST',
-                body: formData
+            method: 'POST',
+            body: formData
             });
 
             if (!response.ok) {
@@ -606,14 +606,14 @@ class DetectionManager {
 
             const resultData = await resultResponse.json();
 
-            if (resultData.status !== 'completed' || !resultData.results || resultData.results.length === 0) {
-                resultContentContainer.innerHTML = `<div class="alert alert-warning">${resultData.message || '未找到检测结果'}</div>`;
-                return;
-            }
+                if (resultData.status !== 'completed' || !resultData.results || resultData.results.length === 0) {
+                    resultContentContainer.innerHTML = `<div class="alert alert-warning">${resultData.message || '未找到检测结果'}</div>`;
+                    return;
+                }
 
-            let resultHtml = '';
+                let resultHtml = '';
 
-            resultData.results.forEach(result => {
+                resultData.results.forEach(result => {
                 if (result.media_type === 'video' || result.video_url) {
                     resultHtml += `<div class="card mb-4">
                         <div class="card-header">视频检测完成：共 ${result.frame_count || 0} 帧，累计检出 ${result.total_detections || 0} 个目标</div>
@@ -634,14 +634,14 @@ class DetectionManager {
                                     </thead>
                                     <tbody>`;
                         (sample.detections || []).forEach(detection => {
-                            const confidence = (detection.confidence * 100).toFixed(2);
-                            const bbox = detection.bbox.map(v => Math.round(v)).join(', ');
-                            resultHtml += `<tr>
-                                <td>${detection.class_name}</td>
-                                <td>${confidence}%</td>
-                                <td>[${bbox}]</td>
-                            </tr>`;
-                        });
+                        const confidence = (detection.confidence * 100).toFixed(2);
+                        const bbox = detection.bbox.map(v => Math.round(v)).join(', ');
+                        resultHtml += `<tr>
+                            <td>${detection.class_name}</td>
+                            <td>${confidence}%</td>
+                            <td>[${bbox}]</td>
+                        </tr>`;
+                    });
                         resultHtml += `</tbody></table></div></div>`;
                     });
 
@@ -654,12 +654,12 @@ class DetectionManager {
                     result.image_url,
                     result.detections || []
                 );
-            });
+                });
 
-            resultContentContainer.innerHTML = resultHtml;
+                resultContentContainer.innerHTML = resultHtml;
         } catch (error) {
-            console.error('Error in detection:', error);
-            resultContentContainer.innerHTML = `<div class="alert alert-danger">检测失败: ${error.message}</div>`;
+                console.error('Error in detection:', error);
+                resultContentContainer.innerHTML = `<div class="alert alert-danger">检测失败: ${error.message}</div>`;
         }
     }
 }

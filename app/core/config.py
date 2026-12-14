@@ -52,8 +52,10 @@ class Settings(BaseSettings):
     TENSORBOARD_LOGS_DIR: Path = BASE_DIR / "logs" / "tensorboard"
     TENSORBOARD_PORT: int = 6006
 
-    # YOLO Settings (支持YOLOv8、YOLO11、YOLOv13)
+    # YOLO Settings（v5 走独立 train.py；v8/11/13 走 ultralytics）
+    YOLOV5_ROOT: Path = BASE_DIR / "vendor" / "yolov5"
     YOLO_MODEL_TYPES: List[str] = [
+        "yolov5n", "yolov5s", "yolov5m", "yolov5l", "yolov5x",
         "yolov8n", "yolov8s", "yolov8m", "yolov8l", "yolov8x",
         "yolo11n", "yolo11s", "yolo11m", "yolo11l", "yolo11x",
         "yolov13n", "yolov13s", "yolov13l", "yolov13x",

@@ -145,8 +145,8 @@ class ProcessMonitor:
                 "training completed",
                 "Results saved to",
                 "results saved to",
-                "results_dict"
-
+                "results_dict",
+                "=== Training completed successfully ===",
             ]
             for marker in success_markers:
                 if marker in log_content:

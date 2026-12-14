@@ -21,6 +21,13 @@ from app.db.session import SessionLocal
 from app.models.training_task import TrainingTask
 from app.schemas.training_task import TrainingTaskCreate, TrainingTaskUpdate
 from app.services.ascend_service import AscendDeviceManager
+from app.services.yolov5_service import (
+    download_yolov5_weights,
+    ensure_yolov5_repo,
+    is_yolov5_model,
+    normalize_yolov5_type,
+    render_yolov5_train_script,
+)
 
 # 设置TensorBoard为True（Ultralytics 8.3.111+ 默认关闭）
 try:
@@ -686,6 +693,9 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
     model_type = db_task.parameters.get("model_type", "yolov8n")
     if db_model and db_model.type:
         model_type = db_model.type
+    use_yolov5 = is_yolov5_model(model_type)
+    if use_yolov5:
+        model_type = normalize_yolov5_type(model_type)
     epochs = db_task.parameters.get("epochs", 10)
     batch_size = db_task.parameters.get("batch_size", 16)
     img_size = db_task.parameters.get("img_size", 640)
@@ -773,81 +783,102 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
         if weights_path:
             print(f"\n=== 警告: 用户指定的模型文件不存在: {weights_path}, 将使用默认模型 ===")
 
+        if use_yolov5:
+            ensure_yolov5_repo()
+            model_type_full = model_type
+            model_file = models_dir / f"{model_type_full}.pt"
+            if not model_file.exists():
+                print(f"\n=== YOLOv5 模型文件不存在，将下载: {model_file} ===")
+                db_task = training_task.update(db, db_obj=db_task, obj_in={
+                    "status": "downloading_model"
+                })
+                try:
+                    model_file = download_yolov5_weights(model_type_full, models_dir)
+                except Exception as e:
+                    print(f"\n=== YOLOv5 模型下载失败: {e} ===")
+                    db_task = training_task.update(db, db_obj=db_task, obj_in={
+                        "status": "failed",
+                        "end_time": shanghai_now()
+                    })
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Error downloading YOLOv5 model: {str(e)}",
+                    )
         # 检查模型类型，支持 YOLOv8 / YOLO11 / YOLOv13
-        if (
+        elif (
             model_type.startswith("yolo11")
             or model_type.startswith("yolov8")
             or model_type.startswith("yolov13")
         ):
             model_type_full = model_type
+            model_file = models_dir / f"{model_type_full}.pt"
+
+            # 如果模型文件不存在，则下载
+            if not model_file.exists():
+                print(f"\n=== 模型文件不存在，将下载: {model_file} ===")
+
+                # 更新任务状态为下载模型
+                db_task = training_task.update(db, db_obj=db_task, obj_in={
+                    "status": "downloading_model"
+                })
+
+                try:
+                    # 确保添加安全全局变量
+                    try:
+                        # 导入PyTorch核心类
+                        from torch.nn.modules.container import Sequential
+                        from torch.nn import Module, ModuleList, ModuleDict
+
+                        # 导入Ultralytics模型类
+                        from ultralytics.nn.tasks import DetectionModel
+
+                        # 导入Ultralytics模块类
+                        from ultralytics.nn.modules import conv
+                        from ultralytics.nn.modules import block
+                        from ultralytics.nn.modules import head
+
+                        # 添加PyTorch核心类到安全全局变量
+                        torch.serialization.add_safe_globals([Sequential, Module, ModuleList, ModuleDict])
+
+                        # 添加Ultralytics模型类到安全全局变量
+                        torch.serialization.add_safe_globals([DetectionModel])
+
+                        # 添加Ultralytics模块类
+                        torch.serialization.add_safe_globals([conv.Conv])
+
+                        # 添加所有Ultralytics模块类
+                        for module in [conv, block, head]:
+                            for name in dir(module):
+                                if name[0].isupper():  # 类名通常以大写字母开头
+                                    try:
+                                        cls = getattr(module, name)
+                                        if isinstance(cls, type):  # 确保是类
+                                            torch.serialization.add_safe_globals([cls])
+                                    except Exception as e:
+                                        print(f"Could not add {module.__name__}.{name} to safe globals: {e}")
+                    except ImportError as e:
+                        print(f"Warning: Could not import required classes: {e}")
+
+                    # 使用ultralytics下载模型
+                    from ultralytics import YOLO
+                    # 使用前面已经处理过的model_type_full
+                    YOLO(f"{model_type_full}.pt")
+                    print(f"\n=== 模型下载完成: {model_file} ===")
+                except Exception as e:
+                    print(f"\n=== 模型下载失败: {e} ===")
+                    # 更新任务状态为失败
+                    db_task = training_task.update(db, db_obj=db_task, obj_in={
+                        "status": "failed",
+                        "end_time": shanghai_now()
+                    })
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Error downloading model: {str(e)}",
+                    )
         else:
             # 其他情况，尝试添加 yolov8 前缀（向后兼容）
             model_type_full = f"yolov8{model_type}"
-
-        model_file = models_dir / f"{model_type_full}.pt"
-
-        # 如果模型文件不存在，则下载
-        if not model_file.exists():
-            print(f"\n=== 模型文件不存在，将下载: {model_file} ===")
-
-            # 更新任务状态为下载模型
-            db_task = training_task.update(db, db_obj=db_task, obj_in={
-                "status": "downloading_model"
-            })
-
-            try:
-                # 确保添加安全全局变量
-                try:
-                    # 导入PyTorch核心类
-                    from torch.nn.modules.container import Sequential
-                    from torch.nn import Module, ModuleList, ModuleDict
-
-                    # 导入Ultralytics模型类
-                    from ultralytics.nn.tasks import DetectionModel
-
-                    # 导入Ultralytics模块类
-                    from ultralytics.nn.modules import conv
-                    from ultralytics.nn.modules import block
-                    from ultralytics.nn.modules import head
-
-                    # 添加PyTorch核心类到安全全局变量
-                    torch.serialization.add_safe_globals([Sequential, Module, ModuleList, ModuleDict])
-
-                    # 添加Ultralytics模型类到安全全局变量
-                    torch.serialization.add_safe_globals([DetectionModel])
-
-                    # 添加Ultralytics模块类
-                    torch.serialization.add_safe_globals([conv.Conv])
-
-                    # 添加所有Ultralytics模块类
-                    for module in [conv, block, head]:
-                        for name in dir(module):
-                            if name[0].isupper():  # 类名通常以大写字母开头
-                                try:
-                                    cls = getattr(module, name)
-                                    if isinstance(cls, type):  # 确保是类
-                                        torch.serialization.add_safe_globals([cls])
-                                except Exception as e:
-                                    print(f"Could not add {module.__name__}.{name} to safe globals: {e}")
-                except ImportError as e:
-                    print(f"Warning: Could not import required classes: {e}")
-
-                # 使用ultralytics下载模型
-                from ultralytics import YOLO
-                # 使用前面已经处理过的model_type_full
-                YOLO(f"{model_type_full}.pt")
-                print(f"\n=== 模型下载完成: {model_file} ===")
-            except Exception as e:
-                print(f"\n=== 模型下载失败: {e} ===")
-                # 更新任务状态为失败
-                db_task = training_task.update(db, db_obj=db_task, obj_in={
-                    "status": "failed",
-                    "end_time": shanghai_now()
-                })
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Error downloading model: {str(e)}",
-                )
+            model_file = models_dir / f"{model_type_full}.pt"
 
     # 确保路径是绝对路径
     dataset_yaml_abs = Path(dataset_yaml).absolute()
@@ -857,42 +888,58 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
     # 创建训练脚本
     script_path = os.path.join(tensorboard_dir, "train_script.py")
 
-    # 使用模板文件生成脚本内容
-    template_path = os.path.join(settings.BASE_DIR, 'app', 'templates', 'train_script_template.py')
-    with open(template_path, 'r', encoding='utf-8') as f:
-        script_content = f.read()
-
-    # 格式化脚本内容
-    script_content = script_content.format(
-        os.path.join(settings.BASE_DIR, 'app', 'static', 'fonts', 'Arial.Unicode.ttf'),
-        device_type,
-        cpu_cores,
-        gpu_memory,
-        memory_limit,
-        model_type,
-        dataset_yaml_abs,
-        epochs,
-        batch_size,
-        img_size,
-        rect_training,
-        amp_enabled,
-        output_dir_abs,
-        model_file_abs
-    )
-
-    # 修改双花括号为单花括号，因为在这里我们不需要转义
-    script_content = script_content.replace("train_args = {{", "train_args = {")
-    script_content = script_content.replace("}}", "}")
-    
-    # 添加多GPU支持
-    gpu_indices = hardware_config.get("gpu_indices", None)
-    if gpu_indices and isinstance(gpu_indices, list):
-        # 设置GPU索引环境变量
-        gpu_indices_str = ",".join(str(idx) for idx in gpu_indices)
-        script_content = script_content.replace(
-            "os.environ['ULTRALYTICS_TENSORBOARD'] = '1'", 
-            f"os.environ['ULTRALYTICS_TENSORBOARD'] = '1'\n        os.environ['GPU_INDICES'] = '{gpu_indices_str}'"
+    if use_yolov5:
+        script_content = render_yolov5_train_script(
+            device_type=device_type,
+            cpu_cores=cpu_cores,
+            gpu_memory=gpu_memory,
+            model_type=model_type,
+            dataset_yaml=dataset_yaml_abs,
+            epochs=epochs,
+            batch_size=batch_size,
+            img_size=img_size,
+            amp_enabled=amp_enabled,
+            output_dir=output_dir_abs,
+            weights_path=model_file_abs,
+            resume_training=False,
         )
+    else:
+        # 使用模板文件生成脚本内容
+        template_path = os.path.join(settings.BASE_DIR, 'app', 'templates', 'train_script_template.py')
+        with open(template_path, 'r', encoding='utf-8') as f:
+            script_content = f.read()
+
+        # 格式化脚本内容
+        script_content = script_content.format(
+            os.path.join(settings.BASE_DIR, 'app', 'static', 'fonts', 'Arial.Unicode.ttf'),
+            device_type,
+            cpu_cores,
+            gpu_memory,
+            memory_limit,
+            model_type,
+            dataset_yaml_abs,
+            epochs,
+            batch_size,
+            img_size,
+            rect_training,
+            amp_enabled,
+            output_dir_abs,
+            model_file_abs
+        )
+
+        # 修改双花括号为单花括号，因为在这里我们不需要转义
+        script_content = script_content.replace("train_args = {{", "train_args = {")
+        script_content = script_content.replace("}}", "}")
+        
+        # 添加多GPU支持
+        gpu_indices = hardware_config.get("gpu_indices", None)
+        if gpu_indices and isinstance(gpu_indices, list):
+            # 设置GPU索引环境变量
+            gpu_indices_str = ",".join(str(idx) for idx in gpu_indices)
+            script_content = script_content.replace(
+                "os.environ['ULTRALYTICS_TENSORBOARD'] = '1'", 
+                f"os.environ['ULTRALYTICS_TENSORBOARD'] = '1'\n        os.environ['GPU_INDICES'] = '{gpu_indices_str}'"
+            )
 
     # 写入脚本文件
     with open(script_path, "w", encoding="utf-8") as f:
@@ -903,7 +950,9 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
         "status": "training",
         "parameters": {
             **db_task.parameters,
-            "output_dir": output_dir
+            "output_dir": output_dir,
+            "model_type": model_type,
+            "framework": "yolov5" if use_yolov5 else "ultralytics",
         },
         "tensorboard_path": tensorboard_dir
     })
@@ -920,6 +969,8 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
         env = os.environ.copy()
         env['ULTRALYTICS_SKIP_DOWNLOAD'] = '1'
         env['ULTRALYTICS_TENSORBOARD'] = '1'
+        if use_yolov5:
+            env['YOLOV5_ROOT'] = str(settings.YOLOV5_ROOT)
         
         training_process = subprocess.Popen(
             [sys.executable, script_path],
@@ -1122,8 +1173,6 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
             detail="输出目录不存在",
         )
 
-    print(f"\n=== 使用YOLOv8内置恢复训练机制，输出目录 {output_dir} ===")
-
     # 更新任务状态
     db_task = training_task.update(db, db_obj=db_task, obj_in={
         "status": "pending",
@@ -1161,6 +1210,12 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
 
     # 准备训练参数
     model_type = db_task.parameters.get("model_type", "yolov8n")
+    use_yolov5 = is_yolov5_model(model_type) or db_task.parameters.get("framework") == "yolov5"
+    if use_yolov5:
+        model_type = normalize_yolov5_type(model_type)
+    print(
+        f"\n=== 使用{'YOLOv5' if use_yolov5 else 'Ultralytics'}恢复训练，输出目录 {output_dir} ==="
+    )
     epochs = db_task.parameters.get("epochs", 10)
     batch_size = db_task.parameters.get("batch_size", 16)
     img_size = db_task.parameters.get("img_size", 640)
@@ -1281,6 +1336,51 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
     log_file_path = os.path.join(tensorboard_dir, "training_log.txt")
     # 使用gbk编码以追加模式打开日志文件，以确保中文显示正确
     log_file = open(log_file_path, "a", encoding="gbk", errors="replace")
+
+    if use_yolov5:
+        ensure_yolov5_repo()
+        last_pt = Path(output_dir_abs) / "exp" / "weights" / "last.pt"
+        resume_weights = last_pt if last_pt.exists() else model_file_abs
+        script_path = os.path.join(tensorboard_dir, "train_script.py")
+        script_content = render_yolov5_train_script(
+            device_type=device_type,
+            cpu_cores=cpu_cores,
+            gpu_memory=gpu_memory,
+            model_type=model_type,
+            dataset_yaml=dataset_yaml_abs,
+            epochs=epochs,
+            batch_size=batch_size,
+            img_size=img_size,
+            amp_enabled=amp_enabled,
+            output_dir=output_dir_abs,
+            weights_path=Path(resume_weights),
+            resume_training=True,
+        )
+        with open(script_path, "w", encoding="utf-8") as f:
+            f.write(script_content)
+        env = os.environ.copy()
+        env["YOLOV5_ROOT"] = str(settings.YOLOV5_ROOT)
+        training_process = subprocess.Popen(
+            [sys.executable, script_path],
+            stdout=log_file,
+            stderr=log_file,
+            text=True,
+            cwd=os.getcwd(),
+            env=env,
+        )
+        time.sleep(2)
+        return_code = training_process.poll()
+        if return_code is not None:
+            db_task = training_task.update(db, db_obj=db_task, obj_in={
+                "status": "failed",
+                "end_time": shanghai_now()
+            })
+            raise Exception(f"YOLOv5 resume exited with code {return_code}")
+        db_task = training_task.update(db, db_obj=db_task, obj_in={
+            "process_id": str(training_process.pid)
+        })
+        print(f"\n=== YOLOv5 继续训练进程已启动，PID: {training_process.pid} ===")
+        return db_task
 
     print(f"\n=== 调用YOLO恢复训练... ===")
     

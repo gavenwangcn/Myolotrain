@@ -25,6 +25,16 @@ def get_model_type(filename: str) -> str:
     """
     # 检查文件名中的关键字来确定模型类型
     filename_lower = filename.lower()
+    if "yolov5n" in filename_lower or "yolo5n" in filename_lower:
+        return "yolov5n"
+    elif "yolov5s" in filename_lower or "yolo5s" in filename_lower:
+        return "yolov5s"
+    elif "yolov5m" in filename_lower or "yolo5m" in filename_lower:
+        return "yolov5m"
+    elif "yolov5l" in filename_lower or "yolo5l" in filename_lower:
+        return "yolov5l"
+    elif "yolov5x" in filename_lower or "yolo5x" in filename_lower:
+        return "yolov5x"
     if "yolo8n" in filename_lower:
         return "yolov8n"
     elif "yolo8s" in filename_lower:

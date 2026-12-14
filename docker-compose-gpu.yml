@@ -33,6 +33,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: yolov8_platform
       TZ: Asia/Shanghai
+      YOLOV5_ROOT: /app/vendor/yolov5
       NVIDIA_VISIBLE_DEVICES: all
       UVICORN_RELOAD: "false"
       UVICORN_ACCESS_LOG: "false"

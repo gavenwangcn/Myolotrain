@@ -1937,6 +1937,13 @@
             <div class="mb-3">
                 <label for="model-type" class="form-label">模型类型</label>
                 <select class="form-select" id="model-type" required>
+                    <optgroup label="YOLOv5">
+                        <option value="yolov5n">YOLOv5n</option>
+                        <option value="yolov5s">YOLOv5s</option>
+                        <option value="yolov5m">YOLOv5m</option>
+                        <option value="yolov5l">YOLOv5l</option>
+                        <option value="yolov5x">YOLOv5x</option>
+                    </optgroup>
                     <optgroup label="YOLOv8">
                         <option value="yolov8n">YOLOv8n</option>
                         <option value="yolov8s">YOLOv8s</option>
@@ -2016,6 +2023,13 @@
             <div class="mb-3" id="training-base-model-container">
                 <label for="training-base-model" class="form-label">基础模型架构</label>
                 <select class="form-select" id="training-base-model">
+                    <optgroup label="YOLOv5">
+                        <option value="yolov5n">YOLOv5n</option>
+                        <option value="yolov5s">YOLOv5s</option>
+                        <option value="yolov5m">YOLOv5m</option>
+                        <option value="yolov5l">YOLOv5l</option>
+                        <option value="yolov5x">YOLOv5x</option>
+                    </optgroup>
                     <optgroup label="YOLOv8">
                         <option value="yolov8n" selected>YOLOv8n</option>
                         <option value="yolov8s">YOLOv8s</option>
@@ -2037,7 +2051,7 @@
                         <option value="yolov13x">YOLOv13x</option>
                     </optgroup>
                 </select>
-                <div class="form-text">未选择预训练模型时，将自动下载对应架构的预训练权重</div>
+                <div class="form-text">未选择预训练模型时，将自动下载对应架构的预训练权重。选择 YOLOv5 时使用官方 train.py；训练曲线可在任务列表点击「TensorBoard」查看（端口 6006）。</div>
             </div>
             <div class="mb-3">
                 <label for="training-epochs" class="form-label">训练轮数</label>

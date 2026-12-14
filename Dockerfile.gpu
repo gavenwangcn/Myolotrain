@@ -152,6 +152,11 @@ RUN pip install --no-cache-dir --retries 5 --timeout 300 \
 
 COPY . .
 
+# YOLOv5 训练（官方仓库 train.py，与 ultralytics v8+ 并存）
+RUN git clone --depth 1 --branch v7.0 https://github.com/ultralytics/yolov5.git /app/vendor/yolov5 \
+    && pip install --no-cache-dir thop
+ENV YOLOV5_ROOT=/app/vendor/yolov5
+
 RUN python scripts/patch_ultralytics_checks.py
 
 RUN mkdir -p app/static/uploads app/static/datasets app/static/models app/static/results app/static/annotations logs/tensorboard models
