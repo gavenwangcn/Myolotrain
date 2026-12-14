@@ -11,10 +11,18 @@ logger = logging.getLogger(__name__)
 # 输出数据库连接信息
 logger.info(f"Database URI: {settings.SQLALCHEMY_DATABASE_URI}")
 
+def _database_url() -> str:
+    url = str(settings.SQLALCHEMY_DATABASE_URI)
+    # 镜像内使用 psycopg2-binary，避免 SQLAlchemy 默认走 psycopg(v3)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 # 创建引擎时添加详细的错误处理
 try:
     engine = create_engine(
-        str(settings.SQLALCHEMY_DATABASE_URI),
+        _database_url(),
         pool_pre_ping=True,  # 测试连接是否有效
         echo=False  # 设置为 True 可以看到详细的 SQL 语句
     )
