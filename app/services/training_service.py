@@ -652,6 +652,68 @@ def delete_training_task(db: Session, task_id: str) -> TrainingTask:
     # 删除数据库记录
     return training_task.remove(db, id=task_id)
 
+
+def _registered_weights_for_type(db: Session, model_type: str) -> Optional[Path]:
+    """官方 models/{type}.pt 不存在时，改用已登记且文件还在的同类型权重。优先用上传的。"""
+    candidates = []
+    for db_model in model.get_by_type(db, type=model_type):
+        if not db_model.path or not os.path.exists(db_model.path):
+            continue
+        source_rank = 0 if db_model.source == "upload" else 1
+        created = db_model.created_at.timestamp() if db_model.created_at else 0
+        candidates.append((source_rank, -created, db_model.path))
+    if not candidates:
+        return None
+    candidates.sort()
+    return Path(candidates[0][2])
+
+
+def _resolve_training_model_file(
+    db: Session,
+    db_task: TrainingTask,
+    model_type: str,
+    use_yolov5: bool,
+) -> Path:
+    """解析预训练权重路径，规则与 start_training 一致。"""
+    weights_path = ""
+    if db_task.model_id:
+        db_model = model.get(db, id=db_task.model_id)
+        if db_model and db_model.path:
+            weights_path = db_model.path
+
+    models_dir = Path("models")
+    os.makedirs(models_dir, exist_ok=True)
+
+    if weights_path and os.path.exists(weights_path):
+        return Path(weights_path).absolute()
+
+    registered = _registered_weights_for_type(db, model_type)
+    if registered:
+        return registered.absolute()
+
+    if use_yolov5:
+        ensure_yolov5_repo()
+        model_file = models_dir / f"{model_type}.pt"
+        if not model_file.exists():
+            model_file = download_yolov5_weights(model_type, models_dir)
+        return model_file.absolute()
+
+    model_type_full = model_type
+    if not (
+        model_type.startswith("yolo11")
+        or model_type.startswith("yolov8")
+        or model_type.startswith("yolov13")
+    ):
+        model_type_full = f"yolov8{model_type}"
+    model_file = models_dir / f"{model_type_full}.pt"
+    if not model_file.exists():
+        raise HTTPException(
+            status_code=400,
+            detail=f"预训练权重不存在: {model_file}，请先完成模型下载或使用「开始训练」",
+        )
+    return model_file.absolute()
+
+
 def start_training(db: Session, task_id: str) -> TrainingTask:
     """
     启动训练任务
@@ -775,9 +837,16 @@ def start_training(db: Session, task_id: str) -> TrainingTask:
     models_dir = Path("models")
     os.makedirs(models_dir, exist_ok=True)
 
+    registered_weights = None
+    if not (weights_path and os.path.exists(weights_path)):
+        registered_weights = _registered_weights_for_type(db, model_type)
+
     if weights_path and os.path.exists(weights_path):
         model_file = Path(weights_path)
         print(f"\n=== 使用用户上传的模型文件: {model_file} ===")
+    elif registered_weights:
+        model_file = registered_weights
+        print(f"\n=== 未找到 /app/models/{model_type}.pt，改用已上传的权重: {model_file} ===")
     else:
         # 如果指定了模型文件但不存在，记录错误
         if weights_path:
@@ -1262,23 +1331,26 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
     dataset_yaml_abs = Path(dataset_yaml).absolute()
     output_dir_abs = Path(output_dir).absolute()
 
-    # 获取原始模型路径（用于恢复训练）
-    model_path = ""
-    if db_task.model_id:
-        db_model = model.get(db, id=db_task.model_id)
-        if db_model:
-            model_path = db_model.path
+    last_checkpoint = getattr(db_task, "last_checkpoint", None)
+    last_pt = Path(output_dir_abs) / "exp" / "weights" / "last.pt"
+    has_run_checkpoint = (
+        (last_checkpoint and os.path.exists(last_checkpoint))
+        or last_pt.exists()
+    )
 
-    # 在恢复训练时，优先使用检查点文件
-    last_checkpoint = getattr(db_task, 'last_checkpoint', None)
     if last_checkpoint and os.path.exists(last_checkpoint):
-        # 使用检查点文件进行恢复训练
-        model_file_abs = Path(last_checkpoint)
+        model_file_abs = Path(last_checkpoint).absolute()
         print(f"\n=== 使用检查点文件进行恢复训练: {model_file_abs} ===")
+    elif last_pt.exists():
+        model_file_abs = last_pt
+        print(f"\n=== 使用 last.pt 恢复训练: {model_file_abs} ===")
     else:
-        # 如果没有检查点文件，回退到原始模型文件
-        model_file_abs = Path(model_path) if model_path else Path(model_type)
-        print(f"\n=== 没有找到检查点文件，使用原始模型文件: {model_file_abs} ===")
+        model_file_abs = _resolve_training_model_file(
+            db, db_task, model_type, use_yolov5
+        )
+        print(
+            f"\n=== 无可用检查点（任务曾未真正开训），从预训练权重重新启动: {model_file_abs} ==="
+        )
 
     # 准备训练参数字典
     train_args = {
@@ -1291,7 +1363,7 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
         'exist_ok': True,
         'workers': 0,  # 禁用多进程数据加载，避免多进程问题
         'amp': amp_enabled,
-        'resume': True  # 启用恢复训练
+        'resume': has_run_checkpoint,
     }
 
     # 添加设备参数
@@ -1327,7 +1399,7 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
         "parameters": {
             **db_task.parameters,
             "output_dir": output_dir,
-            "resume": True
+            "resume": has_run_checkpoint,
         },
         "tensorboard_path": tensorboard_dir
     })
@@ -1339,8 +1411,6 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
 
     if use_yolov5:
         ensure_yolov5_repo()
-        last_pt = Path(output_dir_abs) / "exp" / "weights" / "last.pt"
-        resume_weights = last_pt if last_pt.exists() else model_file_abs
         script_path = os.path.join(tensorboard_dir, "train_script.py")
         script_content = render_yolov5_train_script(
             device_type=device_type,
@@ -1353,8 +1423,8 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
             img_size=img_size,
             amp_enabled=amp_enabled,
             output_dir=output_dir_abs,
-            weights_path=Path(resume_weights),
-            resume_training=True,
+            weights_path=model_file_abs,
+            resume_training=has_run_checkpoint,
         )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(script_content)

@@ -19,6 +19,35 @@ from app.schemas.annotation import (
 )
 from app.schemas.dataset import DatasetCreate
 
+
+def read_yolo_annotations(image_path: str) -> List[Dict[str, Any]]:
+    """读取与图片对应的 YOLO 标签。布局为 images/xxx.bmp -> labels/xxx.txt。"""
+    image = Path(image_path)
+    if image.parent.name == "images":
+        label_path = image.parent.parent / "labels" / f"{image.stem}.txt"
+    else:
+        label_path = image.with_suffix(".txt")
+    if not label_path.is_file():
+        return []
+
+    boxes: List[Dict[str, Any]] = []
+    for line in label_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            boxes.append({
+                "class_id": int(float(parts[0])),
+                "x_center": float(parts[1]),
+                "y_center": float(parts[2]),
+                "width": float(parts[3]),
+                "height": float(parts[4]),
+            })
+        except ValueError:
+            continue
+    return boxes
+
+
 class AnnotationService:
     def __init__(self):
         self.annotation_dir = settings.STATIC_DIR / "annotations"
@@ -120,19 +149,18 @@ class AnnotationService:
                     'name': image_file.name
                 })
         
-        # 获取数据库中已有的图片记录
-        existing_images = image_annotation.get_by_project_id(db, project_id=project_id, skip=0, limit=10000)
+        # 不限 10000，否则再次扫描会把已入库图片当成新图重复插入
+        existing_images = image_annotation.get_by_project_id(db, project_id=project_id, skip=0, limit=None)
         existing_image_paths = {img.image_path: img for img in existing_images}
         
-        # 处理新增的图片
+        # 处理新增的图片，并带上数据集里已有的 YOLO 标签
         for image_info in current_image_files:
             if image_info['path'] not in existing_image_paths:
-                # 创建新的图片标注记录
                 image_annotation_data = ImageAnnotationCreate(
                     project_id=project.id,
                     image_path=image_info['path'],
                     image_name=image_info['name'],
-                    annotations=[],
+                    annotations=read_yolo_annotations(image_info['path']),
                     is_completed=False
                 )
                 image_annotation.create(db, obj_in=image_annotation_data)
@@ -147,6 +175,30 @@ class AnnotationService:
         db.commit()
         
         return len(current_image_files)
+
+    def import_existing_yolo_labels(self, db: Session, project_id: UUID) -> int:
+        """把数据集 txt 里的框写入仍为空的标注记录，已有框不覆盖。"""
+        from sqlalchemy.orm.attributes import flag_modified
+
+        rows = image_annotation.get_by_project_id(db, project_id=project_id, skip=0, limit=None)
+        updated = 0
+        pending = 0
+        for row in rows:
+            if row.annotations:
+                continue
+            boxes = read_yolo_annotations(row.image_path)
+            if not boxes:
+                continue
+            row.annotations = boxes
+            flag_modified(row, "annotations")
+            updated += 1
+            pending += 1
+            if pending >= 500:
+                db.commit()
+                pending = 0
+        if pending:
+            db.commit()
+        return updated
     
     def _scan_images(self, db: Session, project: AnnotationProject, image_directory: str):
         """初始扫描图片目录（内部使用）"""

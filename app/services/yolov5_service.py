@@ -94,10 +94,14 @@ def render_yolov5_train_script(
     template_path = settings.BASE_DIR / "app" / "templates" / "train_script_template_yolov5.py"
     content = template_path.read_text(encoding="utf-8")
     yolov5_root_str = str(settings.YOLOV5_ROOT).replace("\\", "/")
+    cores = int(cpu_cores) if cpu_cores else 4
+    # batch 32 + 多 worker 时依赖 /dev/shm；compose 已设 16gb，workers 4~8 较稳
+    workers = min(8, max(4, cores if cores <= 8 else max(4, cores // 2)))
     return content.format(
         yolov5_root_str,
         device_type,
         cpu_cores,
+        workers,
         gpu_memory,
         model_type,
         str(dataset_yaml).replace("\\", "/"),

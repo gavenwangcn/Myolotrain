@@ -3,6 +3,8 @@ class TrainingManager {
     constructor() {
         // 训练管理相关属性
         this.trainingTasksRefreshInterval = null;
+        this.cachedDatasets = null;
+        this.datasetsFetchPromise = null;
     }
 
     // 将 API 返回的时间格式化为上海时区
@@ -216,6 +218,9 @@ class TrainingManager {
         if (addButton) {
             addButton.addEventListener('click', () => this.showAddTrainingModal());
         }
+
+        // 进入训练页即预拉数据集，避免弹窗打开时接口仍慢导致下拉为空
+        this.prefetchDatasets();
 
         // 绑定重启TensorBoard按钮事件
         const restartTensorboardBtn = document.getElementById('restart-tensorboard-btn');
@@ -668,68 +673,92 @@ class TrainingManager {
         }
     }
 
+    prefetchDatasets() {
+        if (this.datasetsFetchPromise) {
+            return this.datasetsFetchPromise;
+        }
+        this.datasetsFetchPromise = authenticatedFetch(`${API_URL}/datasets/`)
+            .then((response) => {
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return response.json();
+            })
+            .then((datasets) => {
+                this.cachedDatasets = Array.isArray(datasets) ? datasets : [];
+                return this.cachedDatasets;
+            })
+            .catch((error) => {
+                console.error('Error prefetching datasets:', error);
+                this.cachedDatasets = [];
+                this.datasetsFetchPromise = null;
+                throw error;
+            });
+        return this.datasetsFetchPromise;
+    }
+
+    fillDatasetSelect(select, datasets) {
+        while (select.options.length > 1) {
+            select.remove(1);
+        }
+        let added = 0;
+        datasets.forEach((dataset) => {
+            if (dataset.status === 'available') {
+                const option = document.createElement('option');
+                option.value = dataset.id;
+                option.textContent = dataset.is_external
+                    ? `${dataset.name}（外部）`
+                    : dataset.name;
+                select.appendChild(option);
+                added += 1;
+            }
+        });
+        if (added === 0) {
+            const option = document.createElement('option');
+            option.value = '';
+            option.textContent = '没有可用的数据集';
+            option.disabled = true;
+            select.appendChild(option);
+        }
+    }
+
     // 加载数据集选项
     loadDatasetOptions() {
-        authenticatedFetch(`${API_URL}/datasets/`)
-            .then(response => response.json())
-            .then(datasets => {
-                const select = document.getElementById('training-dataset');
+        const select = document.getElementById('training-dataset');
+        if (!select) {
+            console.error('training-dataset select not found');
+            return;
+        }
 
-                // 清空现有选项（保留第一个默认选项）
+        const loading = document.createElement('option');
+        loading.value = '';
+        loading.textContent = '加载数据集中...';
+        loading.disabled = true;
+        while (select.options.length > 1) {
+            select.remove(1);
+        }
+        select.appendChild(loading);
+
+        const applyList = (datasets) => {
+            this.fillDatasetSelect(select, datasets);
+        };
+
+        if (this.cachedDatasets) {
+            applyList(this.cachedDatasets);
+            return;
+        }
+
+        this.prefetchDatasets()
+            .then(applyList)
+            .catch(() => {
                 while (select.options.length > 1) {
                     select.remove(1);
                 }
-
-                // 添加内部数据集组
-                const internalGroup = document.createElement('optgroup');
-                internalGroup.label = '内部数据集';
-
-                // 添加外部数据集组
-                const externalGroup = document.createElement('optgroup');
-                externalGroup.label = '外部数据集';
-
-                // 计数器
-                let internalCount = 0;
-                let externalCount = 0;
-
-                datasets.forEach(dataset => {
-                    if (dataset.status === 'available') {
-                        const option = document.createElement('option');
-                        option.value = dataset.id;
-
-                        // 判断是否为外部数据集
-                        if (dataset.is_external) {
-                            option.textContent = `${dataset.name}`;
-                            externalGroup.appendChild(option);
-                            externalCount++;
-                        } else {
-                            option.textContent = dataset.name;
-                            internalGroup.appendChild(option);
-                            internalCount++;
-                        }
-                    }
-                });
-
-                // 添加组到选择框
-                if (internalCount > 0) {
-                    select.appendChild(internalGroup);
-                }
-
-                if (externalCount > 0) {
-                    select.appendChild(externalGroup);
-                }
-
-                // 如果没有数据集，添加提示
-                if (internalCount === 0 && externalCount === 0) {
-                    const option = document.createElement('option');
-                    option.value = '';
-                    option.textContent = '没有可用的数据集';
-                    option.disabled = true;
-                    select.appendChild(option);
-                }
-            })
-            .catch(error => {
-                console.error('Error loading dataset options:', error);
+                const option = document.createElement('option');
+                option.value = '';
+                option.textContent = '加载失败，请刷新页面后重试';
+                option.disabled = true;
+                select.appendChild(option);
             });
     }
 

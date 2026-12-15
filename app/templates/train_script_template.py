@@ -81,6 +81,16 @@ def main():
             matplotlib.rcParams['font.family'] = 'sans-serif'
             matplotlib.rcParams['font.sans-serif'] = ['Arial Unicode MS']
             os.environ['ULTRALYTICS_FONT'] = font_path
+            # Ultralytics 只认配置目录里的字体，没有就会在训练中访问 GitHub
+            import shutil
+            from pathlib import Path
+            font_dir = Path.home() / '.config' / 'yolov13'
+            font_dir.mkdir(parents=True, exist_ok=True)
+            for font_name in ('Arial.Unicode.ttf', 'Arial.ttf'):
+                dest_font = font_dir / font_name
+                if (not dest_font.exists()) or dest_font.stat().st_size < 1000000:
+                    shutil.copy2(font_path, dest_font)
+            print('\n=== 字体已放到 ' + str(font_dir) + ' ，训练时不再下载 ===')
         else:
             print('\n=== 警告: 项目内置 Arial Unicode 字体不存在' + str(font_path) + ' ===')
 

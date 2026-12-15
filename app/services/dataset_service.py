@@ -23,6 +23,41 @@ from app.services.upload_service import upload_manager, process_dataset_files as
 # 导入目录路径
 IMPORT_DIR = Path("datasets_import")
 
+# 统计用：不含 YOLOv5 --cache disk 生成的 .npy
+_IMAGE_COUNT_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+
+
+def _count_dataset_images(images_dir: Path) -> int:
+    if not images_dir.exists():
+        return 0
+    return sum(
+        1
+        for f in images_dir.iterdir()
+        if f.is_file() and f.suffix.lower() in _IMAGE_COUNT_SUFFIXES
+    )
+
+
+def _count_yolo_label_files(labels_dir: Path) -> int:
+    """按 labels/*.txt 计数，避免 images 目录里大量 .npy 缓存导致遍历极慢。"""
+    if not labels_dir.exists():
+        return 0
+    return sum(
+        1
+        for f in labels_dir.iterdir()
+        if f.is_file() and f.suffix.lower() == ".txt"
+    )
+
+
+def _resolve_dataset_path(path_str: str) -> Path:
+    p = Path(path_str)
+    if p.is_absolute():
+        return p
+    base = Path(getattr(settings, "BASE_DIR", Path.cwd()))
+    candidate = base / p
+    if candidate.exists():
+        return candidate
+    return Path.cwd() / p
+
 # 允许浏览的根目录
 ALLOWED_ROOTS = [
     Path("C:/"),  # Windows C盘
@@ -936,14 +971,17 @@ def get_datasets(db: Session, skip: int = 0, limit: int = 100) -> List[Dataset]:
     # 添加训练集/验证集/测试集图像数量
     for ds in datasets_list:
         try:
-            dataset_path = Path(ds.path)
-            train_images_dir = dataset_path / "train" / "images"
-            val_images_dir = dataset_path / "val" / "images"
-            test_images_dir = dataset_path / "test" / "images"
-
-            train_count = len(list(train_images_dir.glob("*.*"))) if train_images_dir.exists() else 0
-            val_count = len(list(val_images_dir.glob("*.*"))) if val_images_dir.exists() else 0
-            test_count = len(list(test_images_dir.glob("*.*"))) if test_images_dir.exists() else 0
+            dataset_path = _resolve_dataset_path(ds.path)
+            # 训练集优先用入库时的 image_count，避免对 7万+ 文件（含 .npy）逐一遍历导致接口超时、页面空白
+            train_count = int(ds.image_count or 0)
+            if train_count <= 0:
+                train_count = _count_yolo_label_files(dataset_path / "train" / "labels")
+            val_count = _count_yolo_label_files(dataset_path / "val" / "labels")
+            test_count = _count_yolo_label_files(dataset_path / "test" / "labels")
+            if val_count <= 0:
+                val_count = _count_dataset_images(dataset_path / "val" / "images")
+            if test_count <= 0:
+                test_count = _count_dataset_images(dataset_path / "test" / "images")
 
             # 添加到数据集对象
             ds.train_count = train_count

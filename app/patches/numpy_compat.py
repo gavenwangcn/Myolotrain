@@ -1,5 +1,5 @@
 """
-NumPy 兼容补丁：YOLOv13(ultralytics) 仍调用已移除的 np.trapz。
+NumPy 兼容补丁：YOLOv5 / YOLOv13 仍调用已移除的 np.trapz。
 NumPy 2.0+ 改为 np.trapezoid，在此做别名以兼容两边。
 """
 import logging

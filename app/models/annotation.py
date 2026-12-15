@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, JSON, Text, Boolean, ForeignKey
+from sqlalchemy import Column, String, Integer, DateTime, JSON, Text, Boolean, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -25,6 +25,9 @@ class AnnotationProject(Base):
 
 class ImageAnnotation(Base):
     __tablename__ = "image_annotations"
+    __table_args__ = (
+        UniqueConstraint("project_id", "image_name", name="uq_image_annotations_project_name"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(UUID(as_uuid=True), ForeignKey("annotation_projects.id"), nullable=False)

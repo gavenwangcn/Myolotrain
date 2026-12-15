@@ -12,6 +12,7 @@ def main():
 
         device_type = "{}"
         cpu_cores = {}
+        dataloader_workers = {}
         gpu_memory = {}
         model_type = "{}"
         dataset_yaml = r"{}"
@@ -28,6 +29,7 @@ def main():
         print("数据集:", dataset_yaml)
         print("轮数:", epochs)
         print("批量:", batch_size)
+        print("DataLoader workers:", dataloader_workers)
         print("图像大小:", img_size)
         print("AMP:", amp)
         print("输出目录:", output_dir)
@@ -53,9 +55,14 @@ def main():
         os.makedirs(output_dir, exist_ok=True)
 
         device_arg = "0" if device_type == "gpu" else "cpu"
+        entry_script = os.path.join(
+            os.environ.get("MYOLOTRAIN_ROOT", "/app"),
+            "app",
+            "yolov5_train_entry.py",
+        )
         cmd = [
             sys.executable,
-            "train.py",
+            entry_script,
             "--data",
             dataset_yaml,
             "--weights",
@@ -74,10 +81,13 @@ def main():
             "--device",
             device_arg,
             "--workers",
-            "0",
+            str(dataloader_workers),
+            "--cache",
+            "disk",
         ]
-        if amp:
-            cmd.append("--amp")
+        # YOLOv5 v7 train.py 无 --amp 参数，AMP 由 train.py 内 check_amp() 自动决定
+        if amp is False:
+            print("提示: UI 已关闭 AMP，但 YOLOv5 v7 仍会在 GPU 上自动检测是否启用混合精度")
         if resume_training:
             cmd.append("--resume")
 
@@ -87,6 +97,14 @@ def main():
 
         env = os.environ.copy()
         env["YOLOV5_ROOT"] = yolov5_root
+        env["MYOLOTRAIN_ROOT"] = os.environ.get("MYOLOTRAIN_ROOT", "/app")
+        env.setdefault("PYTORCH_MULTIPROCESSING_SHARING_STRATEGY", "file_system")
+        thread_cap = str(max(1, min(4, int(cpu_cores) if cpu_cores else 4)))
+        env.setdefault("OMP_NUM_THREADS", thread_cap)
+        env.setdefault("MKL_NUM_THREADS", thread_cap)
+        env.setdefault("OPENBLAS_NUM_THREADS", thread_cap)
+        # 大 batch + pin_memory 时，pin 线程可能触发 CUDA OOM（cuMemHostAlloc）
+        env.setdefault("PIN_MEMORY", "false")
         proc = subprocess.run(
             cmd,
             cwd=yolov5_root,
