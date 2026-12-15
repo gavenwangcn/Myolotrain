@@ -34,17 +34,35 @@ services:
       POSTGRES_DB: yolov8_platform
       TZ: Asia/Shanghai
       YOLOV5_ROOT: /app/vendor/yolov5
+      MYOLOTRAIN_ROOT: /app
       NVIDIA_VISIBLE_DEVICES: all
-      UVICORN_RELOAD: "false"
+      # ./app 已挂载到容器，开启 reload 避免改代码后必须手动 restart web
+      UVICORN_RELOAD: "true"
       UVICORN_ACCESS_LOG: "false"
       DEBUG: "false"
+      # DataLoader / BLAS：避免占满 CPU、与 worker 进程争抢
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      OPENBLAS_NUM_THREADS: "4"
+      # 大 batch 长训时减轻显存碎片（PyTorch 2.x）
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+      # 子进程 tensor 共享：配合下方 shm_size；file_system 在 entry 里也会设置
+      PYTORCH_MULTIPROCESSING_SHARING_STRATEGY: file_system
+      PIN_MEMORY: "false"
     volumes:
+      - ./app:/app/app
       - ./app/static:/app/app/static
       - ./logs:/app/logs
       - ./models:/app/models
       - ./datasets_import:/app/datasets_import
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     restart: always
     gpus: all
+    # PyTorch DataLoader 多进程共享 tensor；默认 64MB 会导致 shm 报错并卡在 0/1277
+    shm_size: "16gb"
 
 volumes:
   postgres_data:

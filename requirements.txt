@@ -10,6 +10,10 @@
 
 
 # YOLO and dependencies
+# vendor/yolov5 训练（train.py / models.common）依赖
+ipython>=8.0.0
+gitpython>=3.1.0
+thop>=0.1.1
 # iMoonLab YOLOv13 fork（含 ultralytics，支持 YOLOv8/11/13 训练与推理）
 ultralytics @ git+https://github.com/iMoonLab/yolov13.git
 huggingface_hub>=0.23.0  # yolov13/ultralytics Model 基类依赖
