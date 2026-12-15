@@ -58,12 +58,10 @@ async def sync_detect(
             content = await file.read()
             buffer.write(content)
 
-        # Import YOLO model - suppress lint warning
-        from ultralytics import YOLO  # type: ignore
-
-        # Load model
-        model_path = str(db_model.path)  # Convert Column to string
-        yolo_model = YOLO(model_path)
+        model_path = str(db_model.path)
+        if not os.path.exists(model_path):
+            raise HTTPException(status_code=404, detail=f"模型权重文件不存在: {model_path}")
+        yolo_model = detection_service.load_for_detection(db_model.type, model_path)
 
         # 检测临时文件
         results = yolo_model(str(temp_path), conf=conf_thres, iou=iou_thres)

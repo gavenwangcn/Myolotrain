@@ -18,6 +18,159 @@ logger = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.webm', '.flv', '.wmv', '.m4v'}
 
 
+class _DetBox:
+    def __init__(self, xyxy, conf, cls_id):
+        import torch
+        self.xyxy = torch.tensor([[float(v) for v in xyxy]], dtype=torch.float32)
+        self.conf = torch.tensor(float(conf), dtype=torch.float32)
+        self.cls = torch.tensor(float(cls_id), dtype=torch.float32)
+
+
+class _DetBoxes:
+    def __init__(self, boxes: List[_DetBox]):
+        self._boxes = boxes
+
+    def __iter__(self):
+        return iter(self._boxes)
+
+    def __len__(self):
+        return len(self._boxes)
+
+
+class _DetResult:
+    def __init__(self, names, boxes: List[_DetBox], image):
+        self.names = names
+        self.boxes = _DetBoxes(boxes) if boxes else None
+        self.im0 = image
+
+    def save(self, filename: str) -> None:
+        import cv2
+        cv2.imwrite(filename, self.im0)
+
+
+class YoloV5Detector:
+    """用 vendor/yolov5 加载官方 YOLOv5 权重。Ultralytics 打不开这类 pt。"""
+
+    def __init__(self, weights: str):
+        import sys
+        import torch
+
+        root = str(settings.YOLOV5_ROOT)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from models.common import DetectMultiBackend
+
+        self.device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        self.model = DetectMultiBackend(weights, device=self.device, fp16=False)
+        self.names = self._normalize_names(self.model.names)
+        stride = self.model.stride
+        self.stride = int(stride.max()) if hasattr(stride, "max") else int(stride)
+
+    @staticmethod
+    def _normalize_names(names):
+        if isinstance(names, dict):
+            return {int(k): str(v) for k, v in names.items()}
+        return {i: str(name) for i, name in enumerate(names)}
+
+    def _infer_array(self, im0, conf: float, iou: float) -> _DetResult:
+        import numpy as np
+        import torch
+        from utils.augmentations import letterbox
+        from utils.general import non_max_suppression, scale_boxes
+
+        boxed = letterbox(im0, 640, stride=self.stride, auto=True)[0]
+        chw = boxed[:, :, ::-1].transpose(2, 0, 1)
+        chw = np.ascontiguousarray(chw)
+        tensor = torch.from_numpy(chw).to(self.device).float() / 255.0
+        if tensor.ndimension() == 3:
+            tensor = tensor.unsqueeze(0)
+        prediction = self.model(tensor)
+        if isinstance(prediction, (list, tuple)):
+            prediction = prediction[0]
+        detected = non_max_suppression(prediction, conf, iou)[0]
+        boxes = []
+        if detected is not None and len(detected):
+            detected[:, :4] = scale_boxes(tensor.shape[2:], detected[:, :4], im0.shape).round()
+            for row in detected.tolist():
+                boxes.append(_DetBox(row[:4], row[4], row[5]))
+        return _DetResult(self.names, boxes, self._draw(im0, boxes))
+
+    def _draw(self, image, boxes: List[_DetBox]):
+        import cv2
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFont
+
+        canvas = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        picture = Image.fromarray(canvas)
+        draw = ImageDraw.Draw(picture)
+        font_file = settings.STATIC_DIR / "fonts" / "Arial.Unicode.ttf"
+        font = ImageFont.truetype(str(font_file), 18) if font_file.exists() else ImageFont.load_default()
+        for box in boxes:
+            x1, y1, x2, y2 = [int(v) for v in box.xyxy.tolist()[0]]
+            cls_id = int(box.cls.item())
+            conf = float(box.conf.item())
+            label = f"{self.names.get(cls_id, cls_id)} {conf:.2f}"
+            draw.rectangle([x1, y1, x2, y2], outline=(255, 0, 0), width=2)
+            draw.text((x1, max(0, y1 - 20)), label, fill=(255, 0, 0), font=font)
+        return cv2.cvtColor(np.array(picture), cv2.COLOR_RGB2BGR)
+
+    def _predict_image(self, source: str, conf: float, iou: float) -> _DetResult:
+        import cv2
+        image = cv2.imread(source)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图片: {source}")
+        return self._infer_array(image, conf, iou)
+
+    def __call__(self, source, conf=0.25, iou=0.45, verbose=False, **kwargs):
+        return [self._predict_image(str(source), float(conf), float(iou))]
+
+    def predict(self, source, conf=0.25, iou=0.45, stream=False, save=False, project=None, name="annotated", **kwargs):
+        path = Path(source)
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            frames = self._predict_video(path, float(conf), float(iou), bool(save), project, name)
+            return frames
+        result = self._predict_image(str(path), float(conf), float(iou))
+        return iter([result]) if stream else [result]
+
+    def _predict_video(self, path: Path, conf: float, iou: float, save: bool, project, name: str):
+        import cv2
+        capture = cv2.VideoCapture(str(path))
+        writer = None
+        try:
+            fps = capture.get(cv2.CAP_PROP_FPS) or 25
+            while True:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                result = self._infer_array(frame, conf, iou)
+                if save and project and writer is None:
+                    out_dir = Path(project) / name
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    height, width = result.im0.shape[:2]
+                    out_file = out_dir / f"{path.stem}.mp4"
+                    writer = cv2.VideoWriter(
+                        str(out_file),
+                        cv2.VideoWriter_fourcc(*"mp4v"),
+                        fps,
+                        (width, height),
+                    )
+                if writer is not None:
+                    writer.write(result.im0)
+                yield result
+        finally:
+            capture.release()
+            if writer is not None:
+                writer.release()
+
+
+def load_for_detection(model_type: str, model_path: str):
+    from app.services.yolov5_service import is_yolov5_model
+    if is_yolov5_model(model_type or ""):
+        return YoloV5Detector(model_path)
+    from ultralytics import YOLO
+    return YOLO(model_path)
+
+
 def _is_video_file(path: Path) -> bool:
     return path.suffix.lower() in VIDEO_EXTENSIONS
 
@@ -171,8 +324,6 @@ async def create_detection_task(
     # 在实际实现中，这将由后台任务处理
     # 现在，我们将执行实际的检测过程
     try:
-        from ultralytics import YOLO
-
         model_path = db_model.path
         logger.info("Detection task %s: loading model %s for file %s", task_id, model_path, input_path)
         if not os.path.exists(model_path):
@@ -182,7 +333,7 @@ async def create_detection_task(
                 + "。该文件原来放在训练目录里，删除训练任务时目录会被清掉。请重新训练并登记模型后再检测。"
             )
 
-        yolo_model = YOLO(model_path)
+        yolo_model = load_for_detection(db_model.type, model_path)
 
         conf = parameters.get('conf_thres', 0.25)
         iou = parameters.get('iou_thres', 0.45)
