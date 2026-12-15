@@ -199,7 +199,10 @@ def main():
 
 
 
-        # 准备训练参数
+        # 准备训练参数。workers 与 YOLOv5 相同：至少 4，最多 8
+        _cores = int(cpu_cores) if cpu_cores else 4
+        dataloader_workers = min(8, max(4, _cores if _cores <= 8 else max(4, _cores // 2)))
+        print('\n=== DataLoader workers: ' + str(dataloader_workers) + ' ===')
         train_args = {{
             'data': dataset_yaml,
             'epochs': epochs,
@@ -208,7 +211,7 @@ def main():
             'project': output_dir,
             'name': 'exp',
             'exist_ok': True,
-            'workers': 0,  # 禁用多进程数据加载，避免多进程问题
+            'workers': dataloader_workers,
             'amp': amp     # 由界面配置，默认 False
         }}
 

@@ -1,6 +1,7 @@
 from typing import List, Optional, Dict, Any
 import os
 import subprocess
+from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Body, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -793,7 +794,10 @@ def upload_model_to_management(
         # 检查模型文件是否存在
         if not os.path.exists(model_file_path):
             raise HTTPException(status_code=404, detail=f"模型文件不存在: {model_file_path}")
-        
+
+        # 复制到模型库。训练目录随后被删除时，检测仍能读到这份权重
+        archived_path = training_service.archive_weight_file(Path(model_file_path))
+
         # 创建模型记录
         from app.schemas.model import ModelCreate
         from app.crud import model as model_crud
@@ -811,7 +815,7 @@ def upload_model_to_management(
             description=f"由训练任务 '{task.name}' 生成的{ '最佳' if model_type == 'best' else '最后' }模型",
             type=output_model_type,
             task="detect",  # 默认任务类型
-            path=model_file_path,
+            path=str(archived_path),
             source="training"
         )
         

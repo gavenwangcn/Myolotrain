@@ -75,6 +75,13 @@ def download_yolov5_weights(model_type: str, models_dir: Optional[Path] = None) 
     raise RuntimeError("YOLOv5 权重下载失败:\n" + "\n".join(errors))
 
 
+def resolve_dataloader_workers(cpu_cores) -> int:
+    """DataLoader 进程数。未指定 CPU 核数时为 4；核数多时最多 8。"""
+    cores = int(cpu_cores) if cpu_cores else 4
+    # 多 worker 依赖 /dev/shm；compose 已设 16gb，4~8 较稳
+    return min(8, max(4, cores if cores <= 8 else max(4, cores // 2)))
+
+
 def render_yolov5_train_script(
     *,
     device_type: str,
@@ -94,9 +101,7 @@ def render_yolov5_train_script(
     template_path = settings.BASE_DIR / "app" / "templates" / "train_script_template_yolov5.py"
     content = template_path.read_text(encoding="utf-8")
     yolov5_root_str = str(settings.YOLOV5_ROOT).replace("\\", "/")
-    cores = int(cpu_cores) if cpu_cores else 4
-    # batch 32 + 多 worker 时依赖 /dev/shm；compose 已设 16gb，workers 4~8 较稳
-    workers = min(8, max(4, cores if cores <= 8 else max(4, cores // 2)))
+    workers = resolve_dataloader_workers(cpu_cores)
     return content.format(
         yolov5_root_str,
         device_type,

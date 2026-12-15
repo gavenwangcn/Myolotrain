@@ -176,7 +176,11 @@ async def create_detection_task(
         model_path = db_model.path
         logger.info("Detection task %s: loading model %s for file %s", task_id, model_path, input_path)
         if not os.path.exists(model_path):
-            raise FileNotFoundError(f"Model file not found: {model_path}")
+            raise FileNotFoundError(
+                "模型记录还在，但权重文件已经不在: "
+                + str(model_path)
+                + "。该文件原来放在训练目录里，删除训练任务时目录会被清掉。请重新训练并登记模型后再检测。"
+            )
 
         yolo_model = YOLO(model_path)
 

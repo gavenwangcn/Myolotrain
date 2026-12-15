@@ -27,6 +27,7 @@ from app.services.yolov5_service import (
     is_yolov5_model,
     normalize_yolov5_type,
     render_yolov5_train_script,
+    resolve_dataloader_workers,
 )
 
 # 设置TensorBoard为True（Ultralytics 8.3.111+ 默认关闭）
@@ -631,6 +632,10 @@ def delete_training_task(db: Session, task_id: str) -> TrainingTask:
 
     # 删除任务相关文件
     try:
+        # 已登记到模型库的权重先复制出来，再删训练目录
+        if db_task.parameters and db_task.parameters.get("output_dir"):
+            _preserve_registered_weights(db, db_task.parameters["output_dir"])
+
         # 删除输出目录
         if db_task.parameters and "output_dir" in db_task.parameters:
             output_dir = db_task.parameters["output_dir"]
@@ -651,6 +656,48 @@ def delete_training_task(db: Session, task_id: str) -> TrainingTask:
 
     # 删除数据库记录
     return training_task.remove(db, id=task_id)
+
+
+def archive_weight_file(src: Path) -> Path:
+    """把权重复制到模型库目录，避免训练目录删除后检测找不到文件。"""
+    import uuid
+    import shutil
+
+    settings.MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = settings.MODELS_DIR / f"{uuid.uuid4()}.pt"
+    shutil.copy2(src, dest)
+    return dest
+
+
+def _preserve_registered_weights(db: Session, output_dir: str) -> None:
+    """删除训练目录前，把仍指向该目录的模型权重复制到模型库并改写路径。"""
+    output_path = Path(output_dir)
+    if not output_path.exists():
+        return
+    try:
+        output_resolved = output_path.resolve()
+    except OSError:
+        return
+
+    from app.models.model import Model as WeightModel
+
+    changed = False
+    for row in db.query(WeightModel).all():
+        if not row.path:
+            continue
+        weight = Path(row.path)
+        if not weight.is_file():
+            continue
+        try:
+            weight.resolve().relative_to(output_resolved)
+        except (OSError, ValueError):
+            continue
+        archived = archive_weight_file(weight)
+        row.path = str(archived)
+        changed = True
+        print(f"\n=== 已将登记模型移出训练目录: {row.name} -> {archived} ===")
+    if changed:
+        db.commit()
 
 
 def _registered_weights_for_type(db: Session, model_type: str) -> Optional[Path]:
@@ -1361,7 +1408,7 @@ def resume_training(db: Session, task_id: str) -> TrainingTask:
         'project': str(output_dir_abs),
         'name': 'exp',
         'exist_ok': True,
-        'workers': 0,  # 禁用多进程数据加载，避免多进程问题
+        'workers': resolve_dataloader_workers(cpu_cores),
         'amp': amp_enabled,
         'resume': has_run_checkpoint,
     }
